@@ -336,7 +336,7 @@
     }
     try {
       state.feedLoading = true; render();
-      const res = await fetch(WORKER + '/api/feed');
+      const res = await fetch(WORKER + '/api/feed', { signal: AbortSignal.timeout(15000) });
       if (!res.ok) throw new Error('Feed ' + res.status);
       const data = await res.json();
       if (data.stories && data.stories.length > 0) {
