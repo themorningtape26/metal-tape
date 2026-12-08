@@ -45,3 +45,9 @@ wrangler deploy --config wrangler.jsonc
 Confirm feed JSON contains stories and the site exits its loading state. An uncached RSS request should skip sources that exceed eight seconds. The frontend cancels its feed request after fifteen seconds and shows its existing error state. Verify filters, watchlist, and tickets in a browser. AI and ticket requests still depend on their existing keys and upstream services.
 
 If the repair fails live checks, roll back the affected Worker to the version recorded before deployment through Cloudflare's dashboard. Local dry runs and mocked tests do not verify production credentials or upstream availability.
+
+## AI repair validation
+
+Run `node scripts/check-ai.mjs` for the mocked brief/summary and UI regression checks. Both endpoints use `claude-haiku-5-5` with low effort. AI calls time out after 20 seconds; the browser allows 35 seconds including article retrieval. Authentication failures now appear on the page instead of looking like an empty response.
+
+The runtime secret name remains `ANTHROPIC_API_KEY` on `metal-tape-api`. A model change cannot repair an invalid bound credential. If authentication still fails after deployment, re-save the intended key on this Worker and verify the updated version is active. Never put a key in frontend code or source control.

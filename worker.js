@@ -23,17 +23,12 @@ export default {
       // ── POST /api/brief — Claude AI search ──
       if (path === '/api/brief' && request.method === 'POST') {
         const body = await request.json();
-        const resp = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-          body: JSON.stringify({
-            model: 'claude-haiku-4-5-20251001', max_tokens: 1024,
+        return requestClaude(env, corsHeaders, {
+            model: 'claude-haiku-5-5', max_tokens: 2048,
+            output_config: { effort: 'low' },
             messages: body.messages,
             system: body.system || 'You are a metal music expert. Be direct, knowledgeable, and concise.',
-          }),
         });
-        const data = await resp.json();
-        return new Response(JSON.stringify(data), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
       // ── POST /api/summarize — article fetch + Claude summary ──
@@ -55,17 +50,12 @@ export default {
         const prompt = articleText && articleText.length > 100
           ? `Summarize this metal news article in 2-3 sentences. Be direct and specific. Lead with the most important fact. No preamble.\n\nBand: ${band}\nGenre: ${genre}\nSource: ${source}\nHeadline: ${headline}\n\nArticle:\n${articleText.slice(0, 2000)}`
           : `Summarize this metal news story in 2-3 sentences based on the headline. Be direct and specific. No preamble.\n\nBand: ${band}\nGenre: ${genre}\nSource: ${source}\nHeadline: ${headline}`;
-        const resp = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-          body: JSON.stringify({
-            model: 'claude-haiku-4-5-20251001', max_tokens: 256,
+        return requestClaude(env, corsHeaders, {
+            model: 'claude-haiku-5-5', max_tokens: 1024,
+            output_config: { effort: 'low' },
             messages: [{ role: 'user', content: prompt }],
             system: 'You are a metal music expert. Be direct and concise. 2-3 sentences max. Never say you lack access to the article.',
-          }),
         });
-        const data = await resp.json();
-        return new Response(JSON.stringify(data), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
       // ── GET /api/tickets — Ticketmaster Discovery API proxy ──
@@ -351,4 +341,44 @@ function relativeTime(dateStr) {
   if(hours<24) return hours+'H';
   if(days<30) return days+'D';
   return Math.floor(days/30)+'MO';
+}
+
+
+// Keep upstream failures explicit so the browser can leave its loading state.
+async function requestClaude(env, corsHeaders, payload) {
+  const respond = (data, status = 200) => new Response(JSON.stringify(data), {
+    status, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+  const fail = (message, status) => respond({ error: { message } }, status);
+  if (!env.ANTHROPIC_API_KEY) return fail('AI is not configured. Add ANTHROPIC_API_KEY to metal-tape-api.', 503);
+  try {
+    const response = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) {
+      const messages = {
+        401: 'AI authentication failed. Replace ANTHROPIC_API_KEY on metal-tape-api.',
+        403: 'The Anthropic key does not have permission for this request.',
+        404: 'The configured AI model is unavailable for this account.',
+        429: 'AI rate limit reached. Please try again shortly.',
+        529: 'Claude is busy. Please try again shortly.',
+      };
+      return fail(messages[response.status] || 'The AI provider rejected the request. Check the Anthropic account and billing.', response.status);
+    }
+    const data = await response.json();
+    if (data.error) return fail('The AI provider returned an error. Please try again.', 502);
+    if (data.stop_reason === 'refusal') return fail('Claude declined this request. Try a different story or query.', 422);
+    if (data.stop_reason === 'max_tokens') return fail('The AI response was cut short. Please try again.', 502);
+    if (!Array.isArray(data.content) || !data.content.some(block => block.type === 'text' && block.text?.trim())) {
+      return fail('Claude returned no summary text. Please try again.', 502);
+    }
+    return respond(data);
+  } catch (error) {
+    return error.name === 'TimeoutError' || error.name === 'AbortError'
+      ? fail('Claude took too long to respond. Please try again.', 504)
+      : fail('Could not reach Claude. Please try again.', 502);
+  }
 }

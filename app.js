@@ -37,6 +37,23 @@
   const CATS = ['ALL', 'TOUR', 'RELEASE', 'FEST', 'NEWS'];
 
   // ----------- HELPERS -----------
+  async function readAiResponse(res) {
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      throw new Error(typeof data.error === 'string' ? data.error : data.error?.message || 'AI request failed (' + res.status + ').');
+    }
+    if (!Array.isArray(data.content) || !data.content.some(c => c.type === 'text' && c.text?.trim())) {
+      throw new Error('Claude returned no text. Please try again.');
+    }
+    return data;
+  }
+  function aiErrorMessage(err) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') return 'AI request timed out. Please try again.';
+    if (err instanceof TypeError) return 'Could not connect to AI. Please try again.';
+    if (err instanceof SyntaxError) return 'AI returned an unreadable response. Please try again.';
+    return err.message || 'AI request failed. Please try again.';
+  }
+
   function loadWatchlist() {
     try { const s = localStorage.getItem(WATCHLIST_KEY); return s ? JSON.parse(s) : []; } catch (e) { return []; }
   }
@@ -261,20 +278,20 @@
       try {
         const res = await fetch(WORKER + '/api/brief', {
           method: 'POST',
+          signal: AbortSignal.timeout(35000),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messages: [{ role: 'user', content: prompt }],
             system: 'You are a metal music expert. Respond only with valid JSON. No preamble, no markdown fences.',
           }),
         });
-        if (!res.ok) throw new Error('API ' + res.status);
-        const data = await res.json();
-        const text = (data.content || []).map(c => c.text || '').join('\n').replace(/```json|```/g, '').trim();
+        const data = await readAiResponse(res);
+        const text = (data.content || []).filter(c => c.type === 'text').map(c => c.text || '').join('\n').replace(/```json|```/g, '').trim();
         const parsed = JSON.parse(text);
         state.aiResponse = parsed.response;
         state.matchedIds = parsed.matchedIds || [];
       } catch (err) {
-        state.aiError = 'Connection severed. Try again.';
+        state.aiError = aiErrorMessage(err);
         console.error('AI search:', err);
       } finally {
         state.aiLoading = false; render();
@@ -298,6 +315,7 @@
       try {
         const res = await fetch(WORKER + '/api/summarize', {
           method: 'POST',
+          signal: AbortSignal.timeout(35000),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             articleUrl: item.url,
@@ -307,11 +325,10 @@
             source:     item.source,
           }),
         });
-        if (!res.ok) throw new Error('API ' + res.status);
-        const data = await res.json();
-        state.summaryText = (data.content || []).map(c => c.text || '').join('\n').trim();
+        const data = await readAiResponse(res);
+        state.summaryText = (data.content || []).filter(c => c.type === 'text').map(c => c.text || '').join('\n').trim();
       } catch (err) {
-        state.summaryText = '⛧ Could not reach the wire. Try again.';
+        state.summaryText = '⛧ ' + aiErrorMessage(err);
         console.error('Summary:', err);
       } finally {
         state.summaryLoading = false; render();
